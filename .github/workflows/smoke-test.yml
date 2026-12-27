@@ -1,0 +1,93 @@
+name: Ran EP11 smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show runner info
+        shell: pwsh
+        run: |
+          Write-Host "Runner OS:"
+          [System.Environment]::OSVersion.VersionString
+          hostname
+          Write-Host "PowerShell:"
+          $PSVersionTable.PSVersion.ToString()
+
+      - name: List repo files
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse -File | ForEach-Object {
+            Write-Host ("{0}  ({1} bytes)" -f $_.FullName.Substring((Get-Location).Path.Length + 1), $_.Length)
+          }
+
+      - name: Validate CFG files (local IP and ports)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checks = @(
+            @{ File = 'cfg/[1]SvrSession.ini'; Port = '3000' },
+            @{ File = 'cfg/[2]SvrField.ini';   Port = '3004' },
+            @{ File = 'cfg/[3]SvrAgent.ini';   Port = '3003' },
+            @{ File = 'cfg/[4]SvrLogin.ini';   Port = '8123' }
+          )
+          foreach ($c in $checks) {
+            $content = Get-Content -LiteralPath $c.File -Raw
+            if ($content -match '43\.254\.132\.103') {
+              throw "Old server IP still found in $($c.File)"
+            }
+            if ($content -notmatch '127\.0\.0\.1') {
+              throw "127.0.0.1 not found in $($c.File)"
+            }
+            if ($content -notmatch $c.Port) {
+              throw "Expected port $($c.Port) not found in $($c.File)"
+            }
+            Write-Host "OK: $($c.File) -> 127.0.0.1, port $($c.Port)"
+          }
+          Write-Host "CFG validation passed."
+
+      - name: Validate SQL scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $allSql = Get-ChildItem -LiteralPath 'sql' -File | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }
+          $joined = $allSql -join "`n"
+          foreach ($term in @('user_register', 'sp_LogAction_Insert', 'SwRegion')) {
+            if ($joined -notmatch $term) { throw "SQL term not found: $term" }
+            Write-Host "OK: SQL contains $term"
+          }
+          Write-Host "SQL script check passed."
+
+      - name: Check SQL tooling on this runner
+        shell: pwsh
+        run: |
+          Write-Host "sqlcmd:"
+          $cmd = Get-Command sqlcmd -ErrorAction SilentlyContinue
+          if ($cmd) { Write-Host $cmd.Source } else { Write-Host "sqlcmd not found on this runner" }
+          Write-Host ""
+          Write-Host "SQL Server services:"
+          $svc = Get-Service -Name 'MSSQL*' -ErrorAction SilentlyContinue
+          if ($svc) { $svc | Format-Table Name, Status -AutoSize | Out-String | Write-Host } else { Write-Host "No MSSQL service found on this runner" }
+          Write-Host ""
+          Write-Host "Note: RAN server .exe files and the Data folder are NOT in this repo,"
+          Write-Host "so the actual game server / client cannot be started or entered from GitHub Actions."
+          Write-Host "This workflow only smoke-tests the config and SQL files committed to this repo."
+
+      - name: Write summary
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "# Ran EP11 smoke test"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ""
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "CFG files validated for 127.0.0.1 and ports 3000/3003/3004/8123."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "SQL scripts contain user_register, sp_LogAction_Insert, SwRegion."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ""
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Server exe / Data folder are not in this repo, so the game itself was not started here."
