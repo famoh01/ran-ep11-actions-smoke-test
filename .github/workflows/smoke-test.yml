@@ -9,7 +9,7 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
             Write-Host ("{0}  ({1} bytes)" -f $_.FullName.Substring((Get-Location).Path.Length + 1), $_.Length)
           }
 
-      - name: Validate CFG files (local IP and ports)
+      - name: Validate CFG files (local IP, ports, Agent name)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -53,6 +53,17 @@ jobs:
             }
             Write-Host "OK: $($c.File) -> 127.0.0.1, port $($c.Port)"
           }
+          $field = Get-Content -LiteralPath 'cfg/[2]SvrField.ini' -Raw
+          $agent = Get-Content -LiteralPath 'cfg/[3]SvrAgent.ini' -Raw
+          $nameInField = $null; $agentOwn = $null
+          if ($field -match '(?m)^agent_server\s+(\S+)') { $nameInField = $Matches[1] }
+          if ($agent -match '(?m)^server_name\s+(\S+)') { $agentOwn = $Matches[1] }
+          Write-Host "Field agent_server name: $nameInField"
+          Write-Host "Agent server_name      : $agentOwn"
+          if (-not $nameInField -or -not $agentOwn -or ($nameInField -ne $agentOwn)) {
+            throw "Agent name mismatch between Field ini and Agent ini"
+          }
+          Write-Host "OK: Agent names match."
           Write-Host "CFG validation passed."
 
       - name: Validate SQL scripts
@@ -67,6 +78,33 @@ jobs:
           }
           Write-Host "SQL script check passed."
 
+      - name: Validate helper scripts (START / CHECK / FIX-CLIENT-IP)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($f in @('START-SERVER.bat','START-SERVER.ps1','CHECK-BEFORE-START.bat','CHECK-BEFORE-START.ps1','FIX-CLIENT-IP.bat','FIX-CLIENT-IP.ps1')) {
+            if (-not (Test-Path -LiteralPath $f)) { throw "Missing helper script: $f" }
+            Write-Host "OK: found $f"
+          }
+          foreach ($f in @('START-SERVER.ps1','CHECK-BEFORE-START.ps1','FIX-CLIENT-IP.ps1')) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path, [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              throw "PowerShell parse errors in ${f}: $($errors[0].Message)"
+            }
+            Write-Host "OK: PowerShell syntax valid: $f"
+            $text = Get-Content -LiteralPath $f -Raw
+            if ($text -match 'nankoh2011') { throw "DB password must not be committed in public scripts: $f" }
+          }
+          $startBat = Get-Content -LiteralPath 'START-SERVER.bat' -Raw
+          if ($startBat -notmatch 'START-SERVER\.ps1') { throw "START-SERVER.bat does not call START-SERVER.ps1" }
+          $startPs1 = Get-Content -LiteralPath 'START-SERVER.ps1' -Raw
+          foreach ($exe in @('[1]SvrSession.exe','[4]SvrLogin.exe','[2]SvrField.exe','[3]SvrAgent.exe')) {
+            if ($startPs1 -notmatch [regex]::Escape($exe)) { throw "START-SERVER.ps1 missing $exe" }
+            Write-Host "OK: START-SERVER.ps1 opens $exe"
+          }
+          Write-Host "Helper script validation passed."
+
       - name: Check SQL tooling on this runner
         shell: pwsh
         run: |
@@ -78,16 +116,19 @@ jobs:
           $svc = Get-Service -Name 'MSSQL*' -ErrorAction SilentlyContinue
           if ($svc) { $svc | Format-Table Name, Status -AutoSize | Out-String | Write-Host } else { Write-Host "No MSSQL service found on this runner" }
           Write-Host ""
-          Write-Host "Note: RAN server .exe files and the Data folder are NOT in this repo,"
-          Write-Host "so the actual game server / client cannot be started or entered from GitHub Actions."
-          Write-Host "This workflow only smoke-tests the config and SQL files committed to this repo."
+          Write-Host "Note: RAN server .exe files, .bak databases and the Data folder are NOT in this public repo"
+          Write-Host "(password safety + GitHub per-file size limits), so the playable game itself cannot be"
+          Write-Host "started or entered from GitHub Actions. This workflow smoke-tests the config, SQL and"
+          Write-Host "helper scripts committed here on a real Windows runner. The full pack zip is in the"
+          Write-Host "private repo famoh01/ran-ep11-server-pack (v2)."
 
       - name: Write summary
         shell: pwsh
         run: |
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "# Ran EP11 smoke test"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "# Ran EP11 smoke test v2"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ""
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "CFG files validated for 127.0.0.1 and ports 3000/3003/3004/8123."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "CFG validated: 127.0.0.1, ports 3000/3003/3004/8123, Agent name matches."
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "SQL scripts contain user_register, sp_LogAction_Insert, SwRegion."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Helper scripts present and PowerShell syntax valid."
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ""
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Server exe / Data folder are not in this repo, so the game itself was not started here."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Server exe / .bak / Data folder are not in this public repo, so the game itself was not started here."
